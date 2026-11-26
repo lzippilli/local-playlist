@@ -906,6 +906,109 @@ impl LocalPlaylist {
         .detach();
     }
 
+    /// Write the title, artist and, where missing, the cover into every
+    /// downloaded file of every playlist (files from before tags were written,
+    /// or changed by other programs). Files already up to date are skipped.
+    #[cfg(feature = "desktop")]
+    fn retag_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.downloads.is_empty() {
+            window.push_notification(
+                Notification::warning("Wait for downloads to finish before updating file tags."),
+                cx,
+            );
+            return;
+        }
+        let root = self.music_root();
+        let mut index = storage::FileIndex::cached();
+        let mut seen = std::collections::HashSet::new();
+        let mut jobs = Vec::new();
+        for playlist in &self.library.playlists {
+            let dir = storage::playlist_dir(&root, playlist);
+            for track in &playlist.tracks {
+                if let Some(file) = index.find(&dir, &track.file_key())
+                    && seen.insert(file.clone())
+                {
+                    jobs.push((track.clone(), file));
+                }
+            }
+        }
+        let paths = self.paths.clone();
+        self.retagging = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let total = jobs.len();
+            let (updated, failed) = cx
+                .background_spawn(async move {
+                    let (mut updated, mut failed) = (0, 0);
+                    for (track, file) in jobs {
+                        match crate::cover::retag(&paths, &track, &file) {
+                            Ok(true) => updated += 1,
+                            Ok(false) => {}
+                            Err(e) => {
+                                eprintln!("couldn't tag {}: {e:#}", track.title);
+                                failed += 1;
+                            }
+                        }
+                    }
+                    crate::mem::trim();
+                    (updated, failed)
+                })
+                .await;
+            Self::finish(&this, cx, move |this, window, cx| {
+                this.retagging = false;
+                let note = if failed == 0 {
+                    Notification::success(format!("Updated the tags of {updated} of {total} downloaded files"))
+                } else {
+                    Notification::warning(format!(
+                        "Updated the tags of {updated} of {total} downloaded files; {failed} couldn't be changed"
+                    ))
+                };
+                this.note(window, note, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Desktop: the "File tags" row of the storage section.
+    fn render_retag(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        #[cfg(feature = "desktop")]
+        {
+            let theme = cx.theme().clone();
+            v_flex()
+                .gap_3()
+                .child(div().h(px(1.)).bg(theme.border))
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .child(div().font_medium().child("File tags"))
+                                .child(div().text_sm().text_color(theme.muted_foreground).child(
+                                    "New downloads include their title, artist and cover. Update the tracks downloaded before.",
+                                )),
+                        )
+                        .child(
+                            Button::new("retag")
+                                .small()
+                                .icon(IconName::RefreshCw)
+                                .label("Update")
+                                .loading(self.retagging)
+                                .disabled(self.retagging)
+                                .on_click(cx.listener(|this, _, window, cx| this.retag_files(window, cx))),
+                        ),
+                )
+                .into_any_element()
+        }
+        #[cfg(not(feature = "desktop"))]
+        {
+            let _ = cx;
+            div().into_any_element()
+        }
+    }
+
     fn render_storage(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let root = self.music_root();
@@ -1009,7 +1112,8 @@ impl LocalPlaylist {
                                         cx.notify();
                                     }))
                             })),
-                    ),
+                    )
+                    .child(self.render_retag(cx)),
             )
             .child(div().text_xs().text_color(theme.muted_foreground).child(format!(
                 "Library file: {}",

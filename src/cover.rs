@@ -336,6 +336,46 @@ pub fn embed(file: &std::path::Path, tags: &Tags<'_>, cover: Option<&[u8]>) -> R
     })
 }
 
+/// Title, artist and whether there is a picture, as `file`'s primary tag
+/// stores them (all empty when it has no tag).
+#[cfg(feature = "desktop")]
+pub fn read_tags(file: &std::path::Path) -> Result<(Option<String>, Option<String>, bool)> {
+    use lofty::file::TaggedFileExt as _;
+    use lofty::tag::Accessor as _;
+    let tagged = lofty::read_from_path(file)?;
+    Ok(match tagged.primary_tag() {
+        Some(tag) => (tag.title().map(|s| s.to_string()), tag.artist().map(|s| s.to_string()), tag.picture_count() > 0),
+        None => (None, None, false),
+    })
+}
+
+/// Bring an already downloaded file's tags up to date: the track's title and
+/// artist, and its cover if the file has none (from the cache, or fetched).
+/// Files that are already up to date aren't rewritten. Returns whether the
+/// file changed.
+#[cfg(feature = "desktop")]
+pub fn retag(paths: &Paths, track: &crate::model::Track, file: &std::path::Path) -> Result<bool> {
+    let tags = Tags { title: &track.title, artist: &track.artist };
+    let (title, artist, has_picture) = read_tags(file)?;
+    let current =
+        |stored: Option<String>, wanted: &str| wanted.trim().is_empty() || stored.as_deref() == Some(wanted.trim());
+    let text_current = current(title, tags.title) && current(artist, tags.artist);
+    let cover = if has_picture {
+        None
+    } else {
+        get(paths, track.platform, &track.source_id, Size::Full)
+            .and_then(|c| square(&c, 1000))
+            .and_then(|img| to_jpeg(&img))
+            .inspect_err(|e| eprintln!("no cover art for {}: {e:#}", track.title))
+            .ok()
+    };
+    if text_current && cover.is_none() {
+        return Ok(false);
+    }
+    embed(file, &tags, cover.as_deref())?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -452,14 +492,6 @@ mod tests {
         assert!(ok.success());
         let cover = std::fs::read(&pic).unwrap();
         let tags = Tags { title: "Song", artist: "Artist" };
-        // (title, artist, number of pictures) as lofty reads them back.
-        let read_tags = |p: &std::path::Path| {
-            use lofty::file::TaggedFileExt as _;
-            use lofty::tag::Accessor as _;
-            let tagged = lofty::read_from_path(p).unwrap();
-            let tag = tagged.primary_tag().unwrap();
-            (tag.title().map(|s| s.to_string()), tag.artist().map(|s| s.to_string()), tag.picture_count())
-        };
         let pcm = |p: &std::path::Path| {
             Command::new("ffmpeg")
                 .args(["-v", "error", "-i"])
@@ -480,7 +512,7 @@ mod tests {
             assert!(ok.success(), "{ext}");
             let before = pcm(&file).stdout;
             embed(&file, &tags, Some(&cover)).unwrap();
-            assert_eq!(read_tags(&file), (Some("Song".into()), Some("Artist".into()), 1), "{ext}");
+            assert_eq!(read_tags(&file).unwrap(), (Some("Song".into()), Some("Artist".into()), true), "{ext}");
             let after = pcm(&file);
             assert!(after.stderr.is_empty(), "{ext}: {}", String::from_utf8_lossy(&after.stderr));
             assert_eq!(before, after.stdout, "{ext}: audio changed");
@@ -507,7 +539,14 @@ mod tests {
             assert_eq!(String::from_utf8_lossy(&again.stdout).matches("video").count(), 1, "{ext}");
             // Without a cover, the existing one stays; empty fields leave the old value.
             embed(&file, &Tags { title: "Other", artist: " " }, None).unwrap();
-            assert_eq!(read_tags(&file), (Some("Other".into()), Some("Artist".into()), 1), "{ext}");
+            assert_eq!(read_tags(&file).unwrap(), (Some("Other".into()), Some("Artist".into()), true), "{ext}");
+            // Retagging skips a file that is up to date and rewrites one that
+            // isn't, keeping its cover (so nothing is fetched).
+            let track =
+                |title: &str| crate::model::Track::new(Platform::YouTube, "dQw4w9WgXcQ", "", title, "Artist", None);
+            assert!(!retag(&test_paths(), &track("Other"), &file).unwrap(), "{ext}");
+            assert!(retag(&test_paths(), &track("Song"), &file).unwrap(), "{ext}");
+            assert_eq!(read_tags(&file).unwrap(), (Some("Song".into()), Some("Artist".into()), true), "{ext}");
         }
         let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
         assert_eq!(left.len(), 6, "temporary files left behind: {left:?}");

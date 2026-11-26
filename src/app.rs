@@ -156,6 +156,9 @@ pub struct LocalPlaylist {
     yt_channels: Option<Result<Vec<sources::youtube::Channel>, String>>,
     channel_picker_open: bool,
     moving_music: bool,
+    /// "Update tags" is rewriting the downloaded files.
+    #[cfg(feature = "desktop")]
+    retagging: bool,
     /// Web: the server wants its access password.
     server_locked: bool,
     server_password: Entity<InputState>,
@@ -423,6 +426,8 @@ impl LocalPlaylist {
             yt_channels: None,
             channel_picker_open: false,
             moving_music: false,
+            #[cfg(feature = "desktop")]
+            retagging: false,
             server_locked: crate::WEB,
             server_password,
             server_login_busy: false,
