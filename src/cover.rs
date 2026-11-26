@@ -1,5 +1,6 @@
 //! Cover art: YouTube thumbnails and SoundCloud artwork, cached on disk, and
-//! (desktop) embedded into downloaded files so other players show it too.
+//! (desktop) embedded into downloaded files, together with the title and
+//! artist, so other players show them too.
 
 #[cfg(not(target_family = "wasm"))]
 use std::path::PathBuf;
@@ -90,11 +91,14 @@ pub fn get(paths: &Paths, platform: Platform, id: &str, size: Size) -> Result<Ve
 }
 
 #[cfg(not(target_family = "wasm"))]
-/// Largest available thumbnail without letterboxing (`maxresdefault` is
-/// missing on older/smaller videos; `hqdefault` has black bars), or the
-/// 320×180 `mqdefault` for [`Size::Small`].
+/// Largest available thumbnail, or the 320×180 `mqdefault` for
+/// [`Size::Small`]. `maxresdefault` (1280×720) is missing on many videos,
+/// including YouTube Music tracks; the 4:3 `sddefault` (640×480) and
+/// `hqdefault` (480×360) come next because their letterbox bars are trimmed
+/// by [`square`], which leaves a larger square than `mqdefault` does.
 fn youtube(id: &str, size: Size) -> Result<Vec<u8>> {
-    let names: &[&str] = if size == Size::Full { &["maxresdefault", "mqdefault"] } else { &["mqdefault"] };
+    let names: &[&str] =
+        if size == Size::Full { &["maxresdefault", "sddefault", "hqdefault", "mqdefault"] } else { &["mqdefault"] };
     for name in names {
         if let Some(bytes) = fetch(&format!("https://i.ytimg.com/vi/{id}/{name}.jpg"))? {
             return Ok(bytes);
@@ -276,16 +280,25 @@ pub fn to_jpeg(img: &image::RgbaImage) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Embed `cover` (JPEG, already square) as the front cover of a downloaded
-/// audio file, replacing any. Pure Rust (no ffmpeg); works for MP4/M4A, MP3,
+/// Text metadata written into a downloaded file by [`embed`]: the track's
+/// title and artist as the library shows them. Empty fields are not written.
+#[cfg(feature = "desktop")]
+pub struct Tags<'a> {
+    pub title: &'a str,
+    pub artist: &'a str,
+}
+
+/// Write `tags` into a downloaded audio file and, when given, embed `cover`
+/// (JPEG, already square) as its front cover, replacing any. Without a cover,
+/// existing pictures are kept. Pure Rust (no ffmpeg); works for MP4/M4A, MP3,
 /// Ogg Vorbis/Opus and FLAC. The tagged copy is renamed over the file, so a
 /// player reading it meanwhile isn't disturbed.
 #[cfg(feature = "desktop")]
-pub fn embed(file: &std::path::Path, cover: &[u8]) -> Result<()> {
+pub fn embed(file: &std::path::Path, tags: &Tags<'_>, cover: Option<&[u8]>) -> Result<()> {
     use lofty::config::WriteOptions;
     use lofty::file::{AudioFile as _, TaggedFileExt as _};
     use lofty::picture::{MimeType, Picture, PictureType};
-    use lofty::tag::Tag;
+    use lofty::tag::{Accessor as _, Tag};
 
     let ext = file.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
     if !matches!(ext.as_str(), "m4a" | "mp4" | "mp3" | "ogg" | "oga" | "opus" | "flac") {
@@ -299,12 +312,25 @@ pub fn embed(file: &std::path::Path, cover: &[u8]) -> Result<()> {
             tagged.insert_tag(Tag::new(kind));
         }
         let tag = tagged.primary_tag_mut().context("no tag")?;
-        // Replace whatever art is there (MP4 doesn't store picture types, so a
-        // previous cover reads back as "Other").
-        while !tag.pictures().is_empty() {
-            tag.remove_picture(0);
+        if !tags.title.trim().is_empty() {
+            tag.set_title(tags.title.trim().to_string());
         }
-        tag.push_picture(Picture::new_unchecked(PictureType::CoverFront, Some(MimeType::Jpeg), None, cover.to_vec()));
+        if !tags.artist.trim().is_empty() {
+            tag.set_artist(tags.artist.trim().to_string());
+        }
+        if let Some(cover) = cover {
+            // Replace whatever art is there (MP4 doesn't store picture types, so a
+            // previous cover reads back as "Other").
+            while !tag.pictures().is_empty() {
+                tag.remove_picture(0);
+            }
+            tag.push_picture(Picture::new_unchecked(
+                PictureType::CoverFront,
+                Some(MimeType::Jpeg),
+                None,
+                cover.to_vec(),
+            ));
+        }
         tagged.save_to_path(tmp, WriteOptions::default())?;
         Ok(())
     })
@@ -425,6 +451,15 @@ mod tests {
             .unwrap();
         assert!(ok.success());
         let cover = std::fs::read(&pic).unwrap();
+        let tags = Tags { title: "Song", artist: "Artist" };
+        // (title, artist, number of pictures) as lofty reads them back.
+        let read_tags = |p: &std::path::Path| {
+            use lofty::file::TaggedFileExt as _;
+            use lofty::tag::Accessor as _;
+            let tagged = lofty::read_from_path(p).unwrap();
+            let tag = tagged.primary_tag().unwrap();
+            (tag.title().map(|s| s.to_string()), tag.artist().map(|s| s.to_string()), tag.picture_count())
+        };
         let pcm = |p: &std::path::Path| {
             Command::new("ffmpeg")
                 .args(["-v", "error", "-i"])
@@ -444,7 +479,8 @@ mod tests {
                 .unwrap();
             assert!(ok.success(), "{ext}");
             let before = pcm(&file).stdout;
-            embed(&file, &cover).unwrap();
+            embed(&file, &tags, Some(&cover)).unwrap();
+            assert_eq!(read_tags(&file), (Some("Song".into()), Some("Artist".into()), 1), "{ext}");
             let after = pcm(&file);
             assert!(after.stderr.is_empty(), "{ext}: {}", String::from_utf8_lossy(&after.stderr));
             assert_eq!(before, after.stdout, "{ext}: audio changed");
@@ -462,13 +498,16 @@ mod tests {
             let out = String::from_utf8_lossy(&probe.stdout);
             assert!(out.contains("width=180|height=180") && out.contains("attached_pic=1"), "{ext}: {out}");
             // Embedding again replaces the cover instead of adding another.
-            embed(&file, &cover).unwrap();
+            embed(&file, &tags, Some(&cover)).unwrap();
             let again = Command::new("ffprobe")
                 .args(["-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0"])
                 .arg(&file)
                 .output()
                 .unwrap();
             assert_eq!(String::from_utf8_lossy(&again.stdout).matches("video").count(), 1, "{ext}");
+            // Without a cover, the existing one stays; empty fields leave the old value.
+            embed(&file, &Tags { title: "Other", artist: " " }, None).unwrap();
+            assert_eq!(read_tags(&file), (Some("Other".into()), Some("Artist".into()), 1), "{ext}");
         }
         let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
         assert_eq!(left.len(), 6, "temporary files left behind: {left:?}");

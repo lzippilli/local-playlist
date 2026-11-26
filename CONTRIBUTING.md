@@ -34,10 +34,10 @@ platform. Keep them side by side. (The login window is separate so the app itsel
 loads the webview libraries. `cargo run` builds only the app.)
 
 At runtime nothing else is needed: the app downloads yt-dlp and QuickJS. **ffmpeg** is
-optional. Downloads are turned into plain m4a files with the cover embedded either way
-(built in); ffmpeg, when present, does that conversion instead and can also convert the
-rare tracks without AAC/MP3 audio. With "System" components, you need `yt-dlp` and one of
-`deno`/`node`/`bun`/`qjs` on `PATH`.
+optional. Downloads are turned into plain m4a files with the title, artist and cover
+embedded either way (built in); ffmpeg, when present, does that conversion instead and can
+also convert the rare tracks without AAC/MP3 audio. With "System" components, you need
+`yt-dlp` and one of `deno`/`node`/`bun`/`qjs` on `PATH`.
 
 ### Server and web UI
 

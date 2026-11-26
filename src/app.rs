@@ -1009,15 +1009,18 @@ impl LocalPlaylist {
                 if let Err(e) = crate::remux::defragment_file(file) {
                     eprintln!("couldn't remux {}: {e:#}", track.title);
                 }
-                let embedded = cover
+                // Title and artist are written even when there is no cover.
+                let cover = cover
                     .join()
                     .map_err(|_| anyhow::anyhow!("cover thread panicked"))
                     .and_then(|c| c)
                     .and_then(|c| crate::cover::square(&c, 1000))
                     .and_then(|img| crate::cover::to_jpeg(&img))
-                    .and_then(|c| crate::cover::embed(file, &c));
-                if let Err(e) = embedded {
-                    eprintln!("no cover art for {}: {e:#}", track.title);
+                    .inspect_err(|e| eprintln!("no cover art for {}: {e:#}", track.title))
+                    .ok();
+                let tags = crate::cover::Tags { title: &track.title, artist: &track.artist };
+                if let Err(e) = crate::cover::embed(file, &tags, cover.as_deref()) {
+                    eprintln!("couldn't tag {}: {e:#}", track.title);
                 }
             }
             // Move the finished file into the playlist folder.

@@ -61,8 +61,9 @@ them in the app, also offline. No account, no ads, no tracking.
   and likes. Public ones don't need a login.
 - **Starts playing right away**, while the track is still downloading, and the next one
   is ready before the current one ends.
-- **Your music, offline:** every track is saved as an ordinary audio file (with its cover)
-  in your Music folder, so it also plays without internet and in any other player.
+- **Your music, offline:** every track is saved as an ordinary audio file (with its title,
+  artist and cover) in your Music folder, so it also plays without internet and in any
+  other player.
   "Download all" saves a whole playlist at once.
 - **Skips the boring parts** of YouTube videos with [SponsorBlock](https://sponsor.ajay.app/):
   talking, sponsors, "like and subscribe" reminders, intros, outros and filler. Or turn it
